@@ -1,18 +1,36 @@
 import itertools
 import json
+import os
+import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 from local_mlx import alphabet_by_position, format_sampler, load_local
-from pilot import compare, summarize
+from pilot import compare, main, summarize
 from puzzles import COVERAGES, checks, feedback, layout, masks, parse, prompt, solved, tasks
 
 GRAPH, SUDOKU = tasks("easy", 1)
 COLOR = "1 1 1 2 2 1"
 GRID = "2 1 4 3\n4 3 1 2\n1 2 3 4\n3 4 2 1"
+
+
+class Tokenizer:
+    eos_token_id = 0
+
+    def apply_chat_template(self, messages, **kwargs):
+        return [0] * (97 if len(messages) == 1 else 98)
+
+    def encode(self, symbol, **kwargs):
+        return [ord(symbol)]
+
+    def decode(self, ids):
+        return chr(ids[0])
 
 
 class Validation(unittest.TestCase):
@@ -118,11 +136,14 @@ class Protocol(unittest.TestCase):
         self.assertIsNone(summarize(rows)["tokens_per_solve"])
 
     def test_offline_cli(self):
-        with tempfile.TemporaryDirectory() as folder:
-            cli = Path(__file__).with_name("pilot.py")
-            subprocess.run([sys.executable, "-B", "-S", str(cli), "--out", folder, "demo"],
-                           check=True, capture_output=True)
-            log, = Path(folder).glob("demo-*.jsonl")
+        with tempfile.TemporaryDirectory(dir=".") as folder:
+            cli = Path(__file__).resolve().with_name("pilot.py")
+            subprocess.run([sys.executable, "-B", "-S", str(cli), "demo"], cwd=folder,
+                           umask=0, check=True, capture_output=True)
+            runs = Path(folder) / "runs"
+            log, = runs.glob("demo-*.jsonl")
+            self.assertEqual(stat.S_IMODE(runs.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(log.stat().st_mode), 0o600)
             data = [json.loads(line) for line in log.read_text().splitlines()]
         self.assertEqual(data[0]["mode"], "demo")
         self.assertEqual(len(data), 1 + 30 + 5)
@@ -133,16 +154,63 @@ class Protocol(unittest.TestCase):
         self.assertEqual([s["passes"] for s in stats], [0, 4, 4, 4, 4])
         self.assertEqual([s["false_passes"] for s in stats], [0, 2, 1, 1, 0])
 
+    def use_temporary_workdir(self):
+        folder = tempfile.TemporaryDirectory(dir=".")
+        self.addCleanup(folder.cleanup)
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(folder.name)
+
+    def test_log_collision_preserves_existing_file_and_directory(self):
+        self.use_temporary_workdir()
+        with (
+            patch("sys.argv", ["pilot.py", "demo"]), patch("pilot.datetime") as clock,
+            redirect_stdout(StringIO()),
+        ):
+            clock.now.return_value.strftime.return_value = "fixed"
+            runs = Path("runs")
+            runs.mkdir()
+            runs.chmod(0o755)
+            log = runs / "demo-fixed.jsonl"
+            log.write_text("previous run")
+            original = log.stat().st_mode
+            with self.assertRaises(FileExistsError):
+                main()
+            self.assertEqual(log.read_text(), "previous run")
+            self.assertEqual(log.stat().st_mode, original)
+            self.assertEqual(stat.S_IMODE(runs.stat().st_mode), 0o755)
+
+    def test_mlx_layout_limits_and_context(self):
+        self.use_temporary_workdir()
+        mlx, lm = Mock(), Mock()
+        lm.load.return_value = (object(), Tokenizer())
+        lm.stream_generate.return_value = []
+        with (
+            patch.dict(os.environ), patch("local_mlx.version", return_value="test"),
+            patch("local_mlx.hashlib.file_digest", create=True) as digest,
+            patch.dict(sys.modules, {"mlx": mlx, "mlx.core": mlx.core, "mlx_lm": lm}),
+            patch("sys.argv", ["pilot.py", "mlx", ".", "--level", "hard"]),
+            redirect_stdout(StringIO()),
+        ):
+            digest.return_value.hexdigest.return_value = "test"
+            config = dict(model_type="qwen3", quantization=dict(bits=4), max_position_embeddings=128)
+            Path("config.json").write_text(json.dumps(config))
+            Path("model.safetensors").touch()
+            self.assertEqual(main(), 1)
+            log, = Path("runs").glob("mlx-*.jsonl")
+            header, load, *records = map(json.loads, log.read_text().splitlines())
+        self.assertEqual(header["decoding"], "format-only")
+        self.assertEqual(load["settings"]["context_limit"], 128)
+        trials = [r for r in records if "attempts" in r]
+        self.assertEqual([r["max_tokens"] for r in trials], [17] * 5 + [31] * 5)
+        calls = lm.stream_generate.call_args_list
+        self.assertEqual([c.kwargs["max_tokens"] for c in calls], [17] * 6 + [31])
+        self.assertEqual(len({c.kwargs["sampler"] for c in calls}), len(calls))
+        for trial in trials[5:]:
+            draft, revision = trial["attempts"]
+            self.assertIsNone(draft["error"])
+            self.assertIn("context budget", revision["error"])
+
     def test_format_only_decoding_does_not_enforce_rules_or_givens(self):
-        class Tokenizer:
-            eos_token_id = 0
-
-            def encode(self, symbol, **kwargs):
-                return [ord(symbol)]
-
-            def decode(self, ids):
-                return chr(ids[0])
-
         class Arrays:
             array = list
 
@@ -154,8 +222,9 @@ class Protocol(unittest.TestCase):
             def argmax(values, axis):
                 return [values.index(max(values))]
 
-        for task in (GRAPH, SUDOKU):
+        for task, length in ((GRAPH, 11), (SUDOKU, 31)):
             positions = alphabet_by_position(*layout(task))
+            self.assertEqual(len(positions), length)
             for digit in layout(task)[2]:
                 sample = format_sampler(Arrays, Tokenizer(), positions)
                 scores = [0] * 128
@@ -167,11 +236,11 @@ class Protocol(unittest.TestCase):
                 self.assertEqual(sample(scores), [0])
 
     def test_reject_remote_or_custom_model_before_importing_mlx(self):
-        with tempfile.TemporaryDirectory() as folder:
+        with tempfile.TemporaryDirectory(dir=".") as folder:
             path = Path(folder)
             with self.assertRaisesRegex(ValueError, "existing local"):
-                load_local(path / "nonexistent", 64)
+                load_local(path / "nonexistent")
             config = dict(model_type="qwen3", quantization=dict(bits=4), model_file="custom.py")
             (path / "config.json").write_text(json.dumps(config))
             with self.assertRaisesRegex(ValueError, "built-in"):
-                load_local(path, 64)
+                load_local(path)

@@ -32,7 +32,7 @@ def format_sampler(mx, tokenizer, positions):
     return sample
 
 
-def load_local(path, max_tokens):
+def load_local(path):
     path = path.resolve()
     if not path.is_dir():
         raise ValueError("supply an existing local MLX directory")
@@ -52,24 +52,20 @@ def load_local(path, max_tokens):
     mx.set_cache_limit(64 * 1024**2)
     model, tokenizer = load(str(path), model_config={"model_file": None},
                             tokenizer_config={"trust_remote_code": False, "local_files_only": True})
-    settings = dict(thinking=False, temperature=0, sha256={},
+    context_limit = min(2048, config["max_position_embeddings"])
+    settings = dict(thinking=False, temperature=0, context_limit=context_limit, sha256={},
                     versions={p: version(p) for p in ("mlx", "mlx-lm", "transformers", "tokenizers")})
     for file in weights + sorted(path.glob("*.json")) + sorted(path.glob("*.jinja")):
         with file.open("rb") as f:
             settings["sha256"][file.name] = hashlib.file_digest(f, "sha256").hexdigest()
 
-    def generate(messages, shape):
-        limit, sampler = max_tokens, None
-        if shape:
-            positions = alphabet_by_position(*shape)
-            if len(positions) > limit:
-                raise ValueError("insufficient output budget")
-            limit = len(positions)
-            sampler = format_sampler(mx, tokenizer, positions)
+    def generate(messages, positions):
+        limit = len(positions)
         ids = tokenizer.apply_chat_template(messages, tokenize=True, add_generation_prompt=True,
                                             enable_thinking=False)
-        if len(ids) + limit > min(2048, config["max_position_embeddings"]):
+        if len(ids) + limit > context_limit:
             raise ValueError("prompt and completion exceed context budget")
+        sampler = format_sampler(mx, tokenizer, positions)
         for part in stream_generate(model, tokenizer, prompt=ids, max_tokens=limit, sampler=sampler):
             yield part.text, part.prompt_tokens, part.generation_tokens
 

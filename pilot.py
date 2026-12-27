@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import platform
 from datetime import datetime, timezone
 from functools import partial
@@ -98,7 +99,6 @@ def display(value):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out", type=Path, default=Path("runs"), help="private log directory")
     modes = parser.add_subparsers(dest="mode", required=True)
     modes.add_parser("demo", help="fixed scripted candidates, no inference")
     mlx = modes.add_parser("mlx", help="local Qwen3 4-bit directory")
@@ -106,32 +106,29 @@ def main():
     mlx.add_argument("--level", choices=("easy", "hard"), default="easy")
     mlx.add_argument("--count", type=int, choices=range(1, 4), default=1, help="per family")
     mlx.add_argument("--seed", type=int, default=0, help="mask seed")
-    mlx.add_argument("--max-tokens", type=int, choices=range(1, 257), metavar="1..256", default=64)
-    mlx.add_argument("--free-form", action="store_true", help="disable format-only decoding")
     args = parser.parse_args()
-    if args.mode == "mlx" and not args.free_form and args.max_tokens < 31:
-        parser.error("format-only decoding needs at least 31 tokens for Sudoku")
     demo = args.mode == "demo"
     level, count, seed = ("easy", 3, 0) if demo else (args.level, args.count, args.seed)
-    args.out.mkdir(parents=True, exist_ok=True)
+    runs = Path("runs")
+    runs.mkdir(mode=0o700, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
-    path = args.out / f"{args.mode}-{stamp}.jsonl"
+    path = runs / f"{args.mode}-{stamp}.jsonl"
     print(f"{'Scripted demo' if demo else 'Local MLX'} | private log {path}", flush=True)
     rows = []
-    with path.open("x", encoding="utf-8") as log:
+    with open(path, "x", encoding="utf-8",
+              opener=lambda name, flags: os.open(name, flags, 0o600)) as log:
         def save(data):
             print(json.dumps(data), file=log, flush=True)
 
         save(dict(mode=args.mode, utc=stamp, python=platform.python_version(), level=level,
                   count=count, mask_seed=seed, revisions=1, reasoning_gym="0.1.25",
-                  decoding="script" if demo else ("free" if args.free_form else "format-only"),
-                  model=None if demo else str(args.model.resolve()),
-                  max_tokens=None if demo else args.max_tokens))
+                  decoding="script" if demo else "format-only",
+                  model=None if demo else str(args.model.resolve())))
         if not demo:
-            from local_mlx import load_local
+            from local_mlx import alphabet_by_position, load_local
             start = perf_counter()
             try:
-                generate, settings = load_local(args.model, args.max_tokens)
+                generate, settings = load_local(args.model)
             except Exception as exc:
                 save(dict(load_error=str(exc), seconds=perf_counter() - start))
                 parser.error(str(exc))
@@ -140,8 +137,11 @@ def main():
             if demo:
                 candidate = scripted(task)
             else:
-                candidate = partial(generate, shape=None if args.free_form else layout(task))
+                positions = alphabet_by_position(*layout(task))
+                candidate = partial(generate, positions=positions)
             for row in compare(task, seed, candidate):
+                if not demo:
+                    row["max_tokens"] = len(positions)
                 save(row)
                 rows.append(row)
         print("coverage  solved  false/pass  malformed  wrong  calls  errors  "

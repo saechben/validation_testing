@@ -44,14 +44,17 @@ uv pip install --python .venv/bin/python mlx-lm==0.30.7 mlx==0.33.0 transformers
 .venv/bin/python pilot.py mlx /absolute/path/to/Qwen3-0.6B-4bit
 ```
 
-Use `--level hard` for nine vertices and ten blanks instead of six vertices and eight blanks. `--count 1..3` selects the first N fixtures per family. `--seed` changes the check order. Greedy, non-thinking decoding defaults to a 64-token cap. To keep prose from consuming the budget, the sampler allows only the requested digit alphabet, separators and length. It chooses every digit freely, including given cells. Use `--free-form` to disable this for all branches.
+Use `--level hard` for nine vertices and ten blanks instead of six vertices and eight blanks. `--count 1..3` selects the first N fixtures per family. `--seed` changes the check order.
+
+Every MLX draft and revision uses greedy decoding with thinking disabled. The sampler fixes the digit alphabet, separators and length while leaving every digit free, including given cells. Easy graphs use 11 tokens, hard graphs use 17 and Sudoku uses 31. The prompt and completion together must fit within 2,048 tokens or the model's context limit, whichever is smaller.
 
 ### Read the comparison
 
 - Each puzzle gets one shared draft. Blind always revises. Each other branch stops on `PASS` or gets one revision after `FAIL`. Each revision starts fresh with the problem, draft and same request, plus only the aggregate signal when enabled.
 - Format, digit ranges and givens always apply to enabled checks. Shuffle edges or the 12 Sudoku rows, columns and boxes once per puzzle and seed. Take nested prefixes at 25%, 50%, 75% and 100%, rounding up. Every final answer gets a separate private check of all original constraints. Any valid coloring counts.
 - `solved` counts true solves over all trials. `false/pass` counts wrong answers among visible passes. `malformed` counts unparseable finals and `wrong` counts parseable invalid finals. Errors remain in the denominator. Costs sum all attempt times and input plus output tokens per condition, including failures, divided by true solves. Charge the shared draft once per condition and exclude model loading. Undefined rates and unavailable token costs show as `n/a`.
-- Private JSONL logs in ignored `runs/` include settings, tasks, masks, messages, responses, feedback, times, usage and outcomes. Public templates can recur in training. One retry and greedy decoding can produce identical revisions whenever branches receive the same signal.
+- Both commands create a new owner-only JSONL log in `runs/` under the working directory. New directories use mode `0700` and logs use `0600`, subject to the umask. Existing files and permissions stay unchanged. Git ignores `runs/` in this checkout. Logs include settings, tasks, masks, messages, responses, feedback, times, usage and outcomes. MLX settings record the context limit and each trial records its completion limit.
+- Public templates can recur in training. One retry and greedy decoding can produce identical revisions whenever branches receive the same signal.
 
 The [fixtures](fixtures/puzzles.jsonl) contain public problem data generated with [Reasoning Gym](https://github.com/open-thought/reasoning-gym) 0.1.25 by the Open-Thought community ([Apache 2.0](fixtures/LICENSE)). We omit solutions and render compact prompts. Regenerate separately with `uv run --python 3.12 --with reasoning-gym==0.1.25 regenerate.py`. Each record uses index 0 at its recorded seed. Graphs need at least four edges, and each Sudoku unit must contain a blank.
 

@@ -10,7 +10,7 @@ In [Lean](https://lean-lang.org/doc/reference/latest), a person can state a theo
 
 Can we get a similarly useful signal for software? A test suite can miss behavior that matters. We want to measure both **how well failures guide the agent** and **how much we can trust a pass**.
 
-## A first experiment
+## A proposed coding experiment
 
 Take a reservation service with one seat left. If two people try to book it at the same time, exactly one should succeed. A validator that only checks sequential bookings could accept a broken implementation. A stronger one could reproduce the race and report which two requests both received confirmations.
 
@@ -25,7 +25,7 @@ Repeat each condition across fresh runs. Score every final implementation with t
 
 ## Run the local pilot
 
-Start with two small noncoding tasks where we can check every constraint. The demo and tests use only Python 3.11+.
+The pilot varies how many constraints the validator checks for graph coloring and 4×4 Mini Sudoku. The demo and tests use only Python 3.11+.
 
 ```sh
 python3 pilot.py demo
@@ -50,9 +50,10 @@ Every MLX draft and revision uses greedy decoding with thinking disabled. The sa
 
 ### Read the comparison
 
-- Each puzzle gets one shared draft. Blind always revises. Each other branch stops on `PASS` or gets one revision after `FAIL`. Each revision starts fresh with the problem, draft and same request, plus only the aggregate signal when enabled.
-- Format, digit ranges and givens always apply to enabled checks. Shuffle edges or the 12 Sudoku rows, columns and boxes once per puzzle and seed. Take nested prefixes at 25%, 50%, 75% and 100%, rounding up. Every final answer gets a separate private check of all original constraints. Any valid coloring counts.
-- `solved` counts true solves over all trials. `false/pass` counts wrong answers among visible passes. `malformed` counts unparseable finals and `wrong` counts parseable invalid finals. Errors remain in the denominator. Costs sum all attempt times and input plus output tokens per condition, including failures, divided by true solves. Charge the shared draft once per condition and exclude model loading. Undefined rates and unavailable token costs show as `n/a`.
+- Each puzzle gets one shared draft. If draft generation fails, every condition records an error and skips revision. Otherwise, the blind condition revises once without feedback. Each other condition stops on `PASS` or revises once after `FAIL`. Revisions receive the problem, draft and same request. The only feedback the model sees is the aggregate `FAIL`.
+- Format, digit ranges and givens always apply to enabled checks. Shuffle edges or the 12 Sudoku rows, columns and boxes once per puzzle and seed. Take nested prefixes at 25%, 50%, 75% and 100%, rounding up. The private scorer checks each completed final answer against all original constraints. Any valid coloring counts.
+- `solved` counts true solves over all trials, including errors in the denominator. `false/pass` counts wrong answers among final visible passes and shows `n/a (0)` when none pass. `malformed` counts unparseable finals and `wrong` counts parseable invalid finals. Generation errors count separately under `errors`, and the runner leaves partial output ungraded.
+- For each condition, the runner divides total attempt time and total tokens (input plus output) by the number of true solves. It counts the shared draft once per condition and excludes model loading. Time includes failed calls. Token cost shows as `n/a` if any call in the condition fails or lacks token counts. Both costs show as `n/a` when there are no solves.
 - Both commands create a new owner-only JSONL log in `runs/` under the working directory. New directories use mode `0700` and logs use `0600`, subject to the umask. Existing files and permissions stay unchanged. Git ignores `runs/` in this checkout. Logs include settings, tasks, masks, messages, responses, feedback, times, usage and outcomes. MLX settings record the context limit and each trial records its completion limit.
 - Public templates can recur in training. One retry and greedy decoding can produce identical revisions whenever branches receive the same signal.
 
